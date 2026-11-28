@@ -1,0 +1,1 @@
+{"name":"shici-sync","private":true,"type":"module","scripts":{"check":"node --check worker.js"}}

@@ -1,0 +1,9 @@
+*.log
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.jks
+*.keystore
+bootstrap.json
+backend/wrangler.jsonc
+/dist/

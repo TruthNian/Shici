@@ -1,0 +1,30 @@
+name: shici
+description: 拾词，离线词汇学习与三维检验。
+publish_to: none
+version: 1.0.71+78
+environment:
+  sdk: ^3.13.5
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  sqlite3: 3.7.0
+  audioplayers: ^6.8.1
+  flutter_secure_storage: ^11.2.0
+  path_provider: ^2.1.6
+  archive: ^4.0.9
+  file_selector: ^1.1.0
+  crypto: ^3.0.7
+  timezone: ^0.10.1
+  qr_flutter: ^4.1.0
+  unorm_dart: 0.3.3
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/release.json
+    - assets/content-package.zip

@@ -1,0 +1,76 @@
+{
+  "manifest": {
+    "format": "shici-content",
+    "format_version": 2,
+    "package_type": "full",
+    "package_id": "拾词-é-😀",
+    "version": 7,
+    "word_count": 2,
+    "question_count": 1,
+    "audio_count": 2,
+    "family_count": 1,
+    "license": "CC BY-SA 4.0",
+    "attribution": "licenses/署名.md",
+    "files": {
+      "words.json": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "audio/😀.mp3": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "audio/.mp3": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    "retired_sense_ids": [
+      "旧义-二",
+      "旧义-一"
+    ],
+    "retired_word_ids": [
+      "旧词"
+    ],
+    "sense_migrations": {
+      "😀": "新义",
+      "": "é",
+      "a": {
+        "中": [
+          "z",
+          "😀"
+        ],
+        "é": true
+      }
+    },
+    "created_date": "2099-01-01"
+  },
+  "semantic_snapshot": {
+    "snapshot_schema": 1,
+    "package_id": "拾词-é-😀",
+    "license": "CC BY-SA 4.0",
+    "attribution": "licenses/署名.md",
+    "version": 7,
+    "word_count": 2,
+    "question_count": 1,
+    "audio_count": 2,
+    "family_count": 1,
+    "files": {
+      "words.json": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "audio/😀.mp3": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "audio/.mp3": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    "retired_sense_ids": [
+      "旧义-二",
+      "旧义-一"
+    ],
+    "retired_word_ids": [
+      "旧词"
+    ],
+    "sense_migrations": {
+      "😀": "新义",
+      "": "é",
+      "a": {
+        "中": [
+          "z",
+          "😀"
+        ],
+        "é": true
+      }
+    }
+  },
+  "canonical_utf8": "{\"attribution\":\"licenses/署名.md\",\"audio_count\":2,\"family_count\":1,\"files\":{\"audio/.mp3\":\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\",\"audio/😀.mp3\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"words.json\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"license\":\"CC BY-SA 4.0\",\"package_id\":\"拾词-é-😀\",\"question_count\":1,\"retired_sense_ids\":[\"旧义-二\",\"旧义-一\"],\"retired_word_ids\":[\"旧词\"],\"sense_migrations\":{\"a\":{\"é\":true,\"中\":[\"z\",\"😀\"]},\"\":\"é\",\"😀\":\"新义\"},\"snapshot_schema\":1,\"version\":7,\"word_count\":2}",
+  "snapshot_sha256": "f19a39b877f652c88818ca974e8b0b606c1c58e0c622f5b290f1844e514f2af6",
+  "edition": "7-f19a39b877f652c8"
+}

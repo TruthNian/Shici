@@ -1,0 +1,338 @@
+[
+  {
+    "word": "adjust",
+    "pos": "verb",
+    "ipa": "əˈdʒʌst",
+    "definition": [
+      "To change something slightly so that it works better or fits a situation.",
+      "稍作调整"
+    ],
+    "distractors": [
+      "暂时借用",
+      "记录下来",
+      "互相比较"
+    ],
+    "recall": [
+      [
+        "The bike seat is too low. Can you ___ it?",
+        "The bike seat is too low. Can you adjust it?",
+        "自行车座太低了。你能调一下吗？"
+      ],
+      [
+        "Please ___ the volume before the meeting starts.",
+        "Please adjust the volume before the meeting starts.",
+        "请在会议开始前调一下音量。"
+      ]
+    ],
+    "examples": [
+      [
+        "She adjusted the lamp so the light fell on her notebook.",
+        "她调了一下台灯，让光照在笔记本上。"
+      ],
+      [
+        "You may need to adjust the straps before you walk.",
+        "走路前你可能需要调一下背带。"
+      ]
+    ],
+    "collocations": [
+      [
+        "adjust the height",
+        "调节高度"
+      ],
+      [
+        "adjust a setting",
+        "调整设置"
+      ]
+    ],
+    "listening": [
+      [
+        "Please adjust the mirror before you drive.",
+        "开车前请调一下后视镜。"
+      ],
+      [
+        "We can adjust the schedule if the train is late.",
+        "如果火车晚点，我们可以调整安排。"
+      ]
+    ]
+  },
+  {
+    "word": "borrow",
+    "pos": "verb",
+    "ipa": "ˈbɑːroʊ",
+    "definition": [
+      "To use something that belongs to someone else and give it back later.",
+      "借用"
+    ],
+    "distractors": [
+      "送给别人",
+      "归还东西",
+      "保管物品"
+    ],
+    "recall": [
+      [
+        "Could I ___ your ruler for a minute?",
+        "Could I borrow your ruler for a minute?",
+        "我能借一下你的尺子吗？"
+      ],
+      [
+        "You can ___ a book from the school library.",
+        "You can borrow a book from the school library.",
+        "你可以从学校图书馆借一本书。"
+      ]
+    ],
+    "examples": [
+      [
+        "I borrowed a jacket when the weather turned cold.",
+        "天气转冷时，我借了一件夹克。"
+      ],
+      [
+        "She borrows tools from her neighbour when she needs them.",
+        "需要时，她会向邻居借工具。"
+      ]
+    ],
+    "collocations": [
+      [
+        "borrow a book",
+        "借一本书"
+      ],
+      [
+        "borrow something from a friend",
+        "向朋友借某物"
+      ]
+    ],
+    "listening": [
+      [
+        "Can I borrow your pen until lunch?",
+        "我能借你的笔用到午饭时吗？"
+      ],
+      [
+        "They borrow bikes from a shop near the station.",
+        "他们从车站附近的店里借自行车。"
+      ]
+    ]
+  },
+  {
+    "word": "compare",
+    "pos": "verb",
+    "ipa": "kəmˈper",
+    "definition": [
+      "To look at two or more things to find how they are alike or different.",
+      "比较"
+    ],
+    "distractors": [
+      "稍作调整",
+      "将其隐藏",
+      "快速准备"
+    ],
+    "recall": [
+      [
+        "Let's ___ the two maps before we choose a route.",
+        "Let's compare the two maps before we choose a route.",
+        "选路线前，我们先比较一下两张地图。"
+      ],
+      [
+        "Use the chart to ___ the prices at both shops.",
+        "Use the chart to compare the prices at both shops.",
+        "用图表比较两家店的价格。"
+      ]
+    ],
+    "examples": [
+      [
+        "Mia compared the two rooms before making a choice.",
+        "米娅选房间前比较了两间。"
+      ],
+      [
+        "The report compares prices across several cities.",
+        "报告比较了几个城市的价格。"
+      ]
+    ],
+    "collocations": [
+      [
+        "compare prices",
+        "比价"
+      ],
+      [
+        "compare the results",
+        "比较结果"
+      ]
+    ],
+    "listening": [
+      [
+        "We should compare the offers before we decide.",
+        "我们应该先比较各个报价再决定。"
+      ],
+      [
+        "Compare your notes with mine after class.",
+        "下课后把你的笔记和我的对照一下。"
+      ]
+    ]
+  },
+  {
+    "word": "notice",
+    "pos": "verb",
+    "ipa": "ˈnoʊtɪs",
+    "definition": [
+      "To see, hear, or become aware of something.",
+      "注意到"
+    ],
+    "distractors": [
+      "故意忽略",
+      "提前准备",
+      "反复检查"
+    ],
+    "recall": [
+      [
+        "Did you ___ the small crack in the window?",
+        "Did you notice the small crack in the window?",
+        "你注意到窗户上的小裂缝了吗？"
+      ],
+      [
+        "You may ___ a change after a few days.",
+        "You may notice a change after a few days.",
+        "几天后你可能会注意到变化。"
+      ]
+    ],
+    "examples": [
+      [
+        "I noticed a new sign outside the station.",
+        "我注意到车站外面多了一块新牌子。"
+      ],
+      [
+        "Nobody noticed the music had stopped.",
+        "没人注意到音乐已经停了。"
+      ]
+    ],
+    "collocations": [
+      [
+        "notice a change",
+        "注意到变化"
+      ],
+      [
+        "notice a difference",
+        "察觉到差别"
+      ]
+    ],
+    "listening": [
+      [
+        "Did you notice the lights go out?",
+        "你注意到灯熄了吗？"
+      ],
+      [
+        "I often notice small details in old houses.",
+        "我经常留意到老房子里的小细节。"
+      ]
+    ]
+  },
+  {
+    "word": "reliable",
+    "pos": "adjective",
+    "ipa": "rɪˈlaɪəbəl",
+    "definition": [
+      "Able to be trusted to work well or do what is expected.",
+      "可靠的"
+    ],
+    "distractors": [
+      "暂时的",
+      "难懂的",
+      "拥挤的"
+    ],
+    "recall": [
+      [
+        "We need a ___ alarm that will wake us on time.",
+        "We need a reliable alarm that will wake us on time.",
+        "我们需要一个能准时叫醒我们的可靠闹钟。"
+      ],
+      [
+        "The old bus is slow but very ___.",
+        "The old bus is slow but very reliable.",
+        "这辆旧公交车虽然慢，但很可靠。"
+      ]
+    ],
+    "examples": [
+      [
+        "We chose a reliable source for the opening hours.",
+        "我们选了一个可靠的来源来确认营业时间。"
+      ],
+      [
+        "Her old laptop is still reliable.",
+        "她的旧笔记本电脑依然很可靠。"
+      ]
+    ],
+    "collocations": [
+      [
+        "a reliable source",
+        "可靠的来源"
+      ],
+      [
+        "a reliable service",
+        "稳定可靠的服务"
+      ]
+    ],
+    "listening": [
+      [
+        "A reliable clock matters when you catch the early train.",
+        "赶早班火车时，一个可靠的钟很重要。"
+      ],
+      [
+        "She is a reliable person to have on the team.",
+        "她是团队中值得信赖的人。"
+      ]
+    ]
+  },
+  {
+    "word": "steady",
+    "pos": "adjective",
+    "ipa": "ˈstɛdi",
+    "definition": [
+      "Staying at an even level or moving at an even rate.",
+      "稳定的"
+    ],
+    "distractors": [
+      "短暂的",
+      "突然的",
+      "局部的"
+    ],
+    "recall": [
+      [
+        "Keep a ___ pace on the hill so you don't get tired too soon.",
+        "Keep a steady pace on the hill so you don't get tired too soon.",
+        "上坡时保持稳定速度，免得太早累了。"
+      ],
+      [
+        "The rain fell at a ___ rate all afternoon.",
+        "The rain fell at a steady rate all afternoon.",
+        "整个下午雨都下得很平稳。"
+      ]
+    ],
+    "examples": [
+      [
+        "She made steady progress over the winter.",
+        "她整个冬天都在稳步进步。"
+      ],
+      [
+        "They walked at a steady pace beside the river.",
+        "他们沿河以稳定的步速行走。"
+      ]
+    ],
+    "collocations": [
+      [
+        "a steady pace",
+        "稳定的步速"
+      ],
+      [
+        "steady progress",
+        "稳步进展"
+      ]
+    ],
+    "listening": [
+      [
+        "Keep a steady pace until we reach the bridge.",
+        "到桥之前保持稳定的速度。"
+      ],
+      [
+        "He made steady progress by practising each morning.",
+        "他靠每天早晨练习取得了稳步进展。"
+      ]
+    ]
+  }
+]

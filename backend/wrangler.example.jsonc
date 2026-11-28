@@ -1,0 +1,12 @@
+{
+  "name": "shici-sync",
+  "main": "worker.js",
+  "compatibility_date": "2026-10-11",
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "shici-sync",
+      "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+    }
+  ]
+}
