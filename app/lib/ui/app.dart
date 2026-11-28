@@ -22,7 +22,9 @@ import '../domain/models.dart';
 import '../platform/file_export.dart';
 import '../platform/file_import.dart';
 import '../runtime_mode.dart';
+import '../sync/pairing_link.dart';
 import '../sync/sync_service.dart';
+import 'sync_connection.dart';
 
 const shiciLocalizations = [
   GlobalMaterialLocalizations.delegate,
@@ -91,6 +93,8 @@ class ShiciApp extends StatefulWidget {
 }
 
 class _ShiciAppState extends State<ShiciApp> with WidgetsBindingObserver {
+  static const _pairingLinks = MethodChannel('dev.shici.app/pairing');
+  bool _handlingPairingLink = false;
   final homeKey = GlobalKey<_HomeScreenState>();
   late final ThemeData lightTheme = shiciTheme(Brightness.light);
   late final ThemeData darkTheme = shiciTheme(Brightness.dark);
@@ -98,9 +102,38 @@ class _ShiciAppState extends State<ShiciApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (Platform.isAndroid) {
+      _pairingLinks.setMethodCallHandler((call) async {
+        if (call.method == 'pairingLinkReceived') await _openPairingLink();
+      });
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) widget.app.firstFrameReady();
+      if (mounted) {
+        widget.app.firstFrameReady();
+        if (Platform.isAndroid) unawaited(_openPairingLink());
+      }
     });
+  }
+
+  Future<void> _openPairingLink() async {
+    final context = homeKey.currentContext;
+    if (_handlingPairingLink || context == null || !context.mounted) return;
+    _handlingPairingLink = true;
+    try {
+      final link = await _pairingLinks.invokeMethod<String>('takePairingLink');
+      if (link == null || !context.mounted) return;
+      final operation = await showSyncConnection(
+        context,
+        widget.app.sync,
+        widget.app.repo.deviceId,
+        link: link,
+      );
+      if (operation != null && context.mounted) {
+        await runAction(context, operation, success: '设备已连接，历史记录正在同步');
+      }
+    } finally {
+      _handlingPairingLink = false;
+    }
   }
 
   @override
@@ -111,6 +144,7 @@ class _ShiciAppState extends State<ShiciApp> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    if (Platform.isAndroid) _pairingLinks.setMethodCallHandler(null);
     widget.app.setForeground(false);
     super.dispose();
   }
@@ -4885,6 +4919,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             listenable: app.sync,
             builder: (_, _) => panel([
               titleLine('设备同步', subtitle: app.sync.statusText),
+              if (app.sync.boundEndpoint case final endpoint?)
+                SelectableText(endpoint),
               Text('待上传 ${app.repo.pendingCount} 条 · 答题后同步，每分钟兜底'),
               if (app.maintenanceError != null) Text(app.maintenanceError!),
               if (app.restorePointError != null) Text(app.restorePointError!),
@@ -4914,6 +4950,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     OutlinedButton(
                       onPressed: busy ? null : claimCode,
                       child: Text(app.sync.paired ? '重新配对' : '输入配对码'),
+                    ),
+                  if (!app.sync.paired && !app.sync.hasPendingPairing)
+                    OutlinedButton(
+                      onPressed: busy
+                          ? null
+                          : () => claimCode(firstDevice: true),
+                      child: const Text('连接首台设备'),
                     ),
                   if (app.sync.hasPendingPairing &&
                       app.sync.pendingPairingDeviceId == app.repo.deviceId)
@@ -5186,10 +5229,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> pairingCode() async => perform(() async {
+    final endpoint = app.sync.credentials!.endpoint;
     final pair = await app.sync.createPairing(
       sharedConfig: app.repo.sharedSettings,
     );
     final code = pair['code'].toString();
+    final link = PairingLink(endpoint, code).toString();
     if (!mounted) return;
     await showDialog(
       context: context,
@@ -5200,18 +5245,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              QrImageView(data: code, size: 190, backgroundColor: Colors.white),
+              QrImageView(data: link, size: 190, backgroundColor: Colors.white),
               const SizedBox(height: 16),
               SelectableText(
                 code,
                 style: const TextStyle(fontSize: 30, letterSpacing: 3),
               ),
               const SizedBox(height: 12),
-              const Text('在另一设备的设置中输入此码。一次使用，10 分钟内有效。'),
+              SelectableText(endpoint),
+              const SizedBox(height: 12),
+              const Text('扫码打开链接，或在另一台设备的设置中粘贴链接。配对码一次有效，有效期 10 分钟。'),
             ],
           ),
         ),
         actions: [
+          TextButton(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: link));
+              if (c.mounted) {
+                ScaffoldMessenger.of(c)
+                    .showSnackBar(const SnackBar(content: Text('已复制配对链接')));
+              }
+            },
+            child: const Text('复制链接'),
+          ),
           TextButton(
             onPressed: () => Navigator.pop(c),
             child: const Text('关闭'),
@@ -5220,53 +5277,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     );
   });
-  Future<void> claimCode() async {
-    final code = TextEditingController();
-    final name = TextEditingController(
-      text: Platform.isAndroid ? '我的手机' : '我的电脑',
+  Future<void> claimCode({bool firstDevice = false}) async {
+    final operation = await showSyncConnection(
+      context,
+      app.sync,
+      app.repo.deviceId,
+      firstDevice: firstDevice,
     );
-    final yes = await showDialog<bool>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: const Text('连接学习空间'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: code,
-              autocorrect: false,
-              decoration: const InputDecoration(labelText: '另一设备显示的配对码'),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: name,
-              decoration: const InputDecoration(labelText: '本设备名称'),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(c, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(c, true),
-            child: const Text('配对'),
-          ),
-        ],
-      ),
-    );
-    if (yes == true) {
-      await perform(() async {
-        await app.sync.claimPairing(
-          code.text.trim(),
-          name.text.trim(),
-          deviceId: app.repo.deviceId,
-        );
-      }, success: '设备已连接，历史记录正在同步');
+    if (operation != null && mounted) {
+      await perform(operation, success: '设备已连接，历史记录正在同步');
     }
-    code.dispose();
-    name.dispose();
   }
 
   Future<void> joinLearningWorkspace() async => perform(() async {

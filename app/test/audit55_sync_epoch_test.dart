@@ -476,7 +476,12 @@ void main() {
       await cancelled;
       await unpairing;
       expect(service.paired, isFalse);
-      expect(storage.values, isEmpty);
+      expect(storage.values.keys, ['shici.sync.device.v1.last_scope.v1']);
+      expect(
+        storage.values.values.single,
+        isNot(contains('"token"')),
+        reason: 'Revocation retains scope without retaining a credential.',
+      );
       await service.initialize();
       expect(service.paired, isFalse);
       expect(service.error, isNull);

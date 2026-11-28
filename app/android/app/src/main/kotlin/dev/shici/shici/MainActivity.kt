@@ -15,8 +15,19 @@ import java.io.File
 class MainActivity: FlutterActivity() {
     private var pending: MethodChannel.Result? = null
     private var source: String? = null
+    private var pairingLinks: MethodChannel? = null
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        pairingLinks = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.shici.app/pairing")
+        pairingLinks?.setMethodCallHandler { call, result ->
+            if (call.method == "takePairingLink") {
+                val link = intent?.data?.takeIf {
+                    it.scheme == "shici-sync" && it.host == "pair"
+                }
+                if (link != null) intent.data = null
+                result.success(link?.toString())
+            } else result.notImplemented()
+        }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.shici.app/system").setMethodCallHandler { call, result ->
             if (call.method == "timeZone") result.success(java.util.TimeZone.getDefault().id)
             else result.notImplemented()
@@ -95,6 +106,12 @@ class MainActivity: FlutterActivity() {
             } else result.notImplemented()
         }
     }
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pairingLinks?.invokeMethod("pairingLinkReceived", null)
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == 9022) {

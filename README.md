@@ -25,7 +25,7 @@ flutter build apk --debug
 
 ## 同步与开发
 
-应用默认离线。自托管同步可用 [backend](backend)。将 `backend/wrangler.example.jsonc` 复制为 `backend/wrangler.jsonc`，填写自己的 Cloudflare D1 标识并按编号应用迁移。客户端构建时传入 `--dart-define=SHICI_SYNC_ENDPOINT=https://your-worker.workers.dev`。
+应用默认离线。部署 [自托管 Worker](backend) 后，从已安装的拾词进入「设置 → 设备同步」填写自己的 HTTPS 地址。首台设备需填写管理员创建的设备令牌，随后可用配对码、二维码或配对链接添加其他设备。[连接步骤](backend/self-host-connect.md)
 
 可用 Node.js 22.13 或更新版本运行 `node --test backend/verification/*.test.mjs`。词库示例在 [demo](demo)，脚本 `demo/build_demo.py` 可使用本地 Piper 模型重新生成演示包。
 

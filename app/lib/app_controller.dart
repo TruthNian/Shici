@@ -314,7 +314,7 @@ class AppController extends ChangeNotifier {
           pairingCode!,
           startupDeviceName?.trim().isNotEmpty == true
               ? startupDeviceName!.trim() : '此设备',
-          endpoint: sync.credentials?.endpoint ?? seed?.endpoint ?? defaultSyncEndpoint,
+          endpoint: sync.credentials?.endpoint ?? seed?.endpoint,
           deviceId: identity,
           syncAfter: false,
         );

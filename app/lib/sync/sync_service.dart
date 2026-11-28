@@ -6,6 +6,7 @@ import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import 'pairing_link.dart';
 import 'session_frame_upload.dart';
 import 'upload_batch.dart';
 
@@ -108,16 +109,9 @@ class DeviceCredentials {
         value['workspace_id'] != null && value['workspace_id'] is! String) {
       throw const FormatException('设备凭据格式不合法');
     }
-    final endpoint = (value['endpoint'] as String? ?? defaultSyncEndpoint)
-        .replaceFirst(RegExp(r'/+$'), '');
-    final uri = Uri.parse(endpoint);
-    if (uri.scheme != 'https' ||
-        uri.host.isEmpty ||
-        uri.userInfo.isNotEmpty ||
-        uri.query.isNotEmpty ||
-        uri.fragment.isNotEmpty) {
-      throw const FormatException('同步地址必须是 HTTPS 服务地址');
-    }
+    final endpoint = normalizeSyncEndpoint(
+      value['endpoint'] as String? ?? defaultSyncEndpoint,
+    );
     final id = value['device_id'] as String? ?? '';
     final token = value['token'] as String? ?? '';
     if (!RegExp(r'^[A-Za-z0-9._:-]{1,128}$').hasMatch(id) ||
@@ -218,8 +212,14 @@ class SyncService extends ChangeNotifier {
   bool get paired => _credentials != null;
   bool get hasPendingPairing => _pendingClaim != null;
   String? get pendingPairingDeviceId => _pendingClaim?.deviceId;
+  (String, String)? _lastScope;
+  String? get boundEndpoint => _credentials?.endpoint ?? _lastScope?.$1;
+  String? get _boundWorkspace => _credentials?.workspaceId ?? _lastScope?.$2;
+  String get pairingEndpoint =>
+      boundEndpoint ?? _pendingClaim?.endpoint ?? defaultSyncEndpoint;
   _PendingPairingClaim? _pendingClaim;
   String get _pendingClaimKey => '$_credentialKey.pending_claim.v1';
+  String get _lastScopeKey => '$_credentialKey.last_scope.v1';
   bool syncing = false;
   bool needsPairing = false;
   bool needsUpdate = false;
@@ -294,6 +294,16 @@ class SyncService extends ChangeNotifier {
         _credentials = DeviceCredentials.fromJson(value);
         await _readRejectedEvents();
         _checkEpoch(epoch);
+      } else {
+        final scope = await _storage.read(key: _lastScopeKey);
+        _checkEpoch(epoch);
+        if (scope != null) {
+          final value = jsonDecode(scope) as Map;
+          _lastScope = (
+            normalizeSyncEndpoint(value['endpoint'] as String),
+            value['workspace_id'] as String,
+          );
+        }
       }
     } catch (_) {
       if (_disposed || epoch != _credentialEpoch) return;
@@ -404,12 +414,26 @@ class SyncService extends ChangeNotifier {
   Future<void> unpairLocal() async {
     final epoch = ++_credentialEpoch;
     _credentialTransition = true;
+    final previous = _credentials;
     try {
       await _persistCredentials(() async {
+        if (previous != null) {
+          // The cursor and event log still belong to this server after revoke.
+          await _storage.write(
+            key: _lastScopeKey,
+            value: jsonEncode({
+              'endpoint': previous.endpoint,
+              'workspace_id': previous.workspaceId,
+            }),
+          );
+        }
         await _storage.delete(key: _pendingClaimKey);
         await _storage.delete(key: _credentialKey);
       });
       _checkEpoch(epoch);
+      if (previous != null) {
+        _lastScope = (previous.endpoint, previous.workspaceId);
+      }
       _credentials = null;
       _pendingClaim = null;
       needsPairing = false;
@@ -1142,13 +1166,18 @@ class SyncService extends ChangeNotifier {
   Future<void> claimPairing(
     String code,
     String name, {
-    String endpoint = defaultSyncEndpoint,
+    String? endpoint,
     String? deviceId,
     bool syncAfter = true,
   }) async {
     if (_claimingPair) throw StateError('设备正在配对，请稍候');
     if (_credentialTransition) throw StateError('设备凭据正在更新，请稍候');
-    final normalizedCode = code.replaceAll(RegExp('[ -]'), '').toUpperCase();
+    final link = PairingLink.read(code);
+    final normalizedCode =
+        link?.code ?? code.replaceAll(RegExp('[ -]'), '').toUpperCase();
+    final destination = _pairingDestination(
+      link?.endpoint ?? endpoint ?? pairingEndpoint,
+    );
     final candidate = DeviceCredentials.fromJson(
       DeviceCredentials(
         deviceId:
@@ -1157,8 +1186,8 @@ class SyncService extends ChangeNotifier {
             _pendingClaim?.deviceId ??
             'device-${_randomHex(16)}',
         token: _randomHex(32),
-        endpoint: endpoint,
-        workspaceId: _credentials?.workspaceId ?? 'main',
+        endpoint: destination,
+        workspaceId: _boundWorkspace ?? 'main',
       ).toJson(),
     );
     final history = _claimHistory(_pendingClaim);
@@ -1173,7 +1202,7 @@ class SyncService extends ChangeNotifier {
     }
     selected ??= {
       'endpoint': candidate.endpoint,
-      'workspace_id': _credentials?.workspaceId,
+      'workspace_id': _boundWorkspace,
       'device_id': candidate.deviceId,
       'code': normalizedCode,
       'name': name,
@@ -1202,6 +1231,81 @@ class SyncService extends ChangeNotifier {
       _checkEpoch(requestEpoch);
       _pendingClaim = claim;
       await _attemptPairingClaim(claim, requestEpoch);
+    } finally {
+      _claimingPair = false;
+      _notify();
+    }
+    if (syncAfter) unawaited(syncNow(force: true));
+  }
+
+  String _pairingDestination(String value) {
+    final endpoint = normalizeSyncEndpoint(value);
+    final bound = boundEndpoint;
+    if (bound != null && bound != endpoint) {
+      throw StateError('此学习记录已连接 $bound，不能直接连接 $endpoint');
+    }
+    return endpoint;
+  }
+
+  /// The owner seeds the first device on the server. Verify that credential
+  /// before enabling either uploads or workspace adoption on this profile.
+  Future<void> connectFirstDevice({
+    required String endpoint,
+    required String deviceId,
+    required String token,
+    bool syncAfter = true,
+  }) async {
+    if (paired || _claimingPair || _credentialTransition || hasPendingPairing) {
+      throw StateError('请先完成当前设备的配对');
+    }
+    final target = repository;
+    if (target is RepositorySyncAdapter &&
+        target.repository.deviceId != deviceId) {
+      throw StateError('请在同步服务中使用本机设备 ID');
+    }
+    final candidate = DeviceCredentials.fromJson({
+      'endpoint': _pairingDestination(endpoint),
+      'device_id': deviceId,
+      'token': token.trim(),
+    });
+    _claimingPair = true;
+    final requestEpoch = _credentialEpoch;
+    try {
+      final response = await _api(
+        'GET',
+        '/v1/device-state',
+        endpoint: candidate.endpoint,
+        authorized: false,
+        verificationToken: candidate.token,
+        credentialEpoch: requestEpoch,
+      );
+      _checkEpoch(requestEpoch);
+      final state = _validatedDeviceState(
+        response,
+        candidate.deviceId,
+        workspaceId: _boundWorkspace,
+      );
+      if (state['device_seq'] != 0) {
+        throw StateError('此设备 ID 已有云端记录，请使用配对码恢复设备连接');
+      }
+      final remote = state['workspace'] as Map<String, dynamic>;
+      final epoch = ++_credentialEpoch;
+      await _writeRepository(
+        epoch,
+        () => repository.preparePairingWorkspace(remote),
+      );
+      _checkEpoch(epoch);
+      await installCredentials(
+        DeviceCredentials(
+          endpoint: candidate.endpoint,
+          deviceId: candidate.deviceId,
+          token: candidate.token,
+          workspaceId: remote['workspace_id'] as String,
+        ),
+        notify: false,
+      );
+      _checkEpoch(epoch + 1);
+      workspace = remote;
     } finally {
       _claimingPair = false;
       _notify();
@@ -1299,10 +1403,26 @@ class SyncService extends ChangeNotifier {
       credentialEpoch: epoch,
     );
     _checkEpoch(epoch);
+    if (identity == null) {
+      throw const FormatException('设备身份恢复回复不合法');
+    }
+    final state = _validatedDeviceState(
+      response,
+      identity.deviceId,
+      workspaceId: identity.workspaceId,
+    );
+    _rememberWorkspace(state['workspace'] as Map<String, dynamic>);
+    return state;
+  }
+
+  static Map<String, dynamic> _validatedDeviceState(
+    Map<String, dynamic> response,
+    String deviceId, {
+    String? workspaceId,
+  }) {
     final sequence = response['device_seq'];
     final rawWorkspace = response['workspace'];
-    if (identity == null ||
-        response['device_id'] != identity.deviceId ||
+    if (response['device_id'] != deviceId ||
         sequence is! int ||
         sequence < 0 ||
         sequence > 9007199254740991 ||
@@ -1312,9 +1432,13 @@ class SyncService extends ChangeNotifier {
     final remote = Map<String, dynamic>.from(rawWorkspace);
     final generation = remote['generation_id'];
     final revision = remote['revision'];
-    if (remote['workspace_id'] != identity.workspaceId ||
+    final remoteId = remote['workspace_id'];
+    final validId = RegExp(r'^[A-Za-z0-9._:-]{1,128}$');
+    if (remoteId is! String ||
+        !validId.hasMatch(remoteId) ||
+        workspaceId != null && remoteId != workspaceId ||
         generation is! String ||
-        !RegExp(r'^[A-Za-z0-9._:-]{1,128}$').hasMatch(generation) ||
+        !validId.hasMatch(generation) ||
         revision is! int ||
         revision < 1 ||
         revision > 9007199254740991 ||
@@ -1322,12 +1446,7 @@ class SyncService extends ChangeNotifier {
       throw const FormatException('设备身份恢复工作区不合法');
     }
     remote['active_generation'] = generation;
-    _rememberWorkspace(remote);
-    return {
-      'device_id': identity.deviceId,
-      'device_seq': sequence,
-      'workspace': remote,
-    };
+    return {'device_id': deviceId, 'device_seq': sequence, 'workspace': remote};
   }
 
   Future<void> _completePairingClaim(
@@ -1663,6 +1782,7 @@ class SyncService extends ChangeNotifier {
     Map<String, dynamic>? body,
     String? endpoint,
     bool authorized = true,
+    String? verificationToken,
     int? credentialEpoch,
   }) async {
     final epoch = credentialEpoch ?? _credentialEpoch;
@@ -1673,19 +1793,19 @@ class SyncService extends ChangeNotifier {
     if (authorized && _credentials == null) {
       throw const SyncApiException(401, 'not_paired');
     }
-    final base = endpoint ?? _credentials?.endpoint ?? defaultSyncEndpoint;
-    final baseUri = Uri.parse(base);
-    if (baseUri.scheme != 'https' ||
-        baseUri.host.isEmpty ||
-        baseUri.userInfo.isNotEmpty ||
-        baseUri.hasQuery ||
-        baseUri.hasFragment) {
-      throw const FormatException('无效同步地址');
+    final base = normalizeSyncEndpoint(
+      endpoint ?? _credentials?.endpoint ?? defaultSyncEndpoint,
+    );
+    if (authorized && base != _credentials!.endpoint) {
+      throw const FormatException('同步凭据与服务地址不一致');
     }
-    final uri = Uri.parse('${base.replaceFirst(RegExp(r'/+$'), '')}$path');
+    final uri = Uri.parse('$base$path');
     final headers = <String, String>{
       'x-shici-protocol': '$syncProtocol',
-      if (authorized) 'authorization': 'Bearer ${_credentials!.token}',
+      if (authorized)
+        'authorization': 'Bearer ${_credentials!.token}'
+      else if (verificationToken != null)
+        'authorization': 'Bearer $verificationToken',
     };
     final injected = _request;
     late final int status;

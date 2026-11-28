@@ -51,7 +51,7 @@ class _BootstrapAppState extends State<BootstrapApp> {
                 controller: code,
                 autofocus: true,
                 autocorrect: false,
-                decoration: const InputDecoration(labelText: '配对码'),
+                decoration: const InputDecoration(labelText: '配对码或配对链接'),
               ),
               const SizedBox(height: 12),
               TextField(
