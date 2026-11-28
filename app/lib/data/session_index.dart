@@ -8,6 +8,7 @@ import 'package:sqlite3/sqlite3.dart';
 
 import '../domain/models.dart';
 import 'learning_event_index.dart';
+import 'session_event_store.dart';
 
 /// Disposable routing/clock projection of immutable session events. Historical
 /// quiz snapshots stay solely in events; ordinary edits read only device heads.
@@ -98,7 +99,7 @@ class SessionIndex {
             for (final row in LearningEventIndex.sourceRows(db)) {
               record(
                 db,
-                LearningEventIndex.sourceEvent(row),
+                LearningEventIndex.sourceEvent(db, row),
                 sourceRowid: row['rowid'] as int,
                 markSource: false,
                 contentDir: contentDir,
@@ -460,9 +461,7 @@ class SessionIndex {
          WHERE h.generation_id=? AND h.scope=? ORDER BY e.occurred_at,e.event_id''',
         [generation, sessionId == null ? 'generation' : 'session:$sessionId'],
       )
-      .map(
-        (r) => LearningEvent.fromJson(jsonMap(jsonDecode(r['json'] as String))),
-      )
+      .map((row) => SessionEventStore.read(db, row['json'] as String))
       .toList();
 
   static Map<String, int> clock(Database db, String generation) => {
@@ -483,8 +482,6 @@ class SessionIndex {
          WHERE i.generation_id=? AND i.session_id=? ORDER BY i.occurred_at,i.event_id''',
         [generation, sessionId],
       )
-      .map(
-        (r) => LearningEvent.fromJson(jsonMap(jsonDecode(r['json'] as String))),
-      )
+      .map((row) => SessionEventStore.read(db, row['json'] as String))
       .toList();
 }

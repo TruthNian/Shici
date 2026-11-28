@@ -1802,6 +1802,7 @@ class SyncService extends ChangeNotifier {
     final uri = Uri.parse('$base$path');
     final headers = <String, String>{
       'x-shici-protocol': '$syncProtocol',
+      'x-shici-session-encoding': '1',
       if (authorized)
         'authorization': 'Bearer ${_credentials!.token}'
       else if (verificationToken != null)
@@ -1897,6 +1898,17 @@ class SyncService extends ChangeNotifier {
       error = 'protocol_update_required';
       _notify();
       throw const SyncApiException(426, 'protocol_update_required');
+    }
+    final target = repository;
+    if (authorized &&
+        capabilities is Map &&
+        capabilities['compact_session_records'] == true &&
+        target is RepositorySyncAdapter &&
+        target.repository.needsCompactSessionCapability) {
+      await _writeRepository(
+        epoch,
+        target.repository.confirmCompactSessionCapability,
+      );
     }
     return value;
   }

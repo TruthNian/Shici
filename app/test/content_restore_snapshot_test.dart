@@ -305,13 +305,14 @@ void main() {
         expect(restored.localSettings['theme'], 'dark');
         expect(restored.sharedSettings['new_limit'], 37);
         for (final event in original.map(jsonDecode)) {
+          final stored = restored.db.select(
+            'SELECT json FROM events WHERE event_id=?',
+            [event['event_id']],
+          ).single['json'];
           expect(
-            restored.allEvents().any(
-              (e) =>
-                  e.eventId == event['event_id'] &&
-                  jsonEncode(e.toJson()) == jsonEncode(event),
-            ),
-            isTrue,
+            jsonDecode(stored as String),
+            event,
+            reason: 'A portable restore keeps the original transport record.',
           );
         }
       } finally {

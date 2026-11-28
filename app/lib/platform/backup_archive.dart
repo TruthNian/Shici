@@ -5,6 +5,7 @@ import 'package:archive/archive_io.dart';
 import 'package:crypto/crypto.dart';
 import 'package:sqlite3/sqlite3.dart';
 
+import '../data/content_version_store.dart';
 import '../domain/models.dart';
 import 'content_package.dart';
 import 'local_restore_snapshot.dart';
@@ -42,6 +43,17 @@ class PreparedBackupImport {
     final dir = Directory(directory);
     if (await dir.exists()) await dir.delete(recursive: true);
   }
+}
+
+class _FileBytes implements Sink<List<int>> {
+  const _FileBytes(this.file);
+  final RandomAccessFile file;
+
+  @override
+  void add(List<int> bytes) => file.writeFromSync(bytes);
+
+  @override
+  void close() {}
 }
 
 /// Runs in the export isolate. Large JSON entries and compression flow through
@@ -252,8 +264,9 @@ class BackupArchive {
     String table,
     String column,
     int rowid,
-    RandomAccessFile output,
-  ) {
+    RandomAccessFile output, {
+    bool compressed = false,
+  }) {
     const chunkBytes = 4 * 1024 * 1024;
     final length = db.select(
       'SELECT length(CAST($column AS BLOB)) AS n FROM $table WHERE rowid=?',
@@ -266,13 +279,18 @@ class BackupArchive {
     final statement = db.prepare(
       'SELECT substr(CAST($column AS BLOB),?,?) AS part FROM $table WHERE rowid=?',
     );
+    final sink = _FileBytes(output);
+    final destination = compressed
+        ? gzip.decoder.startChunkedConversion(sink)
+        : sink;
     try {
       for (var offset = 1; offset <= bytes; offset += chunkBytes) {
         final part = statement.select([offset, chunkBytes, rowid]);
         final chunk = part.single['part'] as List<int>;
         if (chunk.isEmpty) throw StateError('备份记录读取不完整');
-        output.writeFromSync(chunk);
+        destination.add(chunk);
       }
+      destination.close();
     } finally {
       statement.close();
     }
@@ -290,8 +308,12 @@ class BackupArchive {
     String jsonPath = r'$',
     String? legacyModuleVersion,
   }) {
+    final source = table == 'content_versions'
+        ? "CASE WHEN typeof(source.$column)='text' THEN source.$column "
+              'ELSE shici_content_text(source.$column) END'
+        : 'source.$column';
     final statement = db.prepare('''
-      SELECT tree.atom AS path FROM $table source, json_tree(source.$column, ?) tree
+      SELECT tree.atom AS path FROM $table source, json_tree($source, ?) tree
       WHERE source.rowid=? AND tree.type='text'
         AND tree.key IN ('audio','audio_us','audio_uk','word_audio_path')
         AND tree.atom!=''
@@ -464,9 +486,11 @@ class BackupArchive {
       ]) {
         checkCapturedMedia(snapshot[field]);
       }
+      ContentVersionStore.enableSqlReads(db);
       for (final source in capture['content_sources'] as List) {
         final rows = db.select(
-          'SELECT rowid FROM content_versions WHERE version=? AND imported_at=?',
+          'SELECT rowid,typeof(json) AS storage FROM content_versions '
+          'WHERE version=? AND imported_at=?',
           [source['version'], source['imported_at']],
         );
         if (rows.isEmpty) throw StateError('导出期间内容发生变化，请重新导出');
@@ -490,7 +514,8 @@ class BackupArchive {
               r'''
               WITH selected_words AS (
                 SELECT word.value AS json FROM content_versions source,
-                  json_each(source.json) word
+                  json_each(CASE WHEN typeof(source.json)='text' THEN source.json
+                    ELSE shici_content_text(source.json) END) word
                 WHERE source.rowid=? AND EXISTS (
                   SELECT 1 FROM json_each(word.value,'$.senses') sense
                   JOIN json_each(?) requested
@@ -523,7 +548,14 @@ class BackupArchive {
         final contentFile = File('${operation.path}/content.json');
         final content = contentFile.openSync(mode: FileMode.write);
         try {
-          _copyJsonCell(db, 'content_versions', 'json', rowid, content);
+          _copyJsonCell(
+            db,
+            'content_versions',
+            'json',
+            rowid,
+            content,
+            compressed: rows.single['storage'] == 'blob',
+          );
         } finally {
           content.closeSync();
         }

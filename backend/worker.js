@@ -4,6 +4,7 @@ import { ARCHIVE_CODEC, archiveBindings, archiveEventWindow, eventArchiveReader 
 import { FRAME_CODEC, SessionFrameError, loadFrameParts } from './session_frame.mjs';
 
 export const PROTOCOL = 3;
+const COMPACT_SESSION_ENCODING = '1';
 const LIMIT = 50;
 const READ_LIMIT = 500;
 const READ_EVENTS_BYTES = 196608;
@@ -627,7 +628,42 @@ function eventInsert(db, workspaceId, records, timestamp) {
     .bind(workspaceId,timestamp,JSON.stringify(records));
 }
 
-async function append(request, db, device, componentWrites) {
+function compactSessionRecord(event) {
+  return event?.type === 'session_saved' && event.payload?.session_encoding === 1;
+}
+
+function compactSessionEnabled(env, device) {
+  return env.COMPACT_SESSION_RECORDS === 'enabled' ||
+    env.COMPACT_SESSION_RECORDS === `workspace:${device.workspace_id}`;
+}
+
+function requireCompactSessionClient(request) {
+  if (request.headers.get('x-shici-session-encoding') !== COMPACT_SESSION_ENCODING) {
+    throw new ApiError(426,'session_encoding_update_required');
+  }
+}
+
+function checkCompactSession(request, event, compactSessions, framed = false) {
+  if (!compactSessionRecord(event)) return;
+  if (!compactSessions) throw new ApiError(426,'session_encoding_not_enabled');
+  requireCompactSessionClient(request);
+  if (framed || !validId(event.payload.session?.id)) {
+    throw new ApiError(400,'invalid_compact_session');
+  }
+}
+
+async function checkSessionBases(db, workspaceId, unresolved) {
+  if (unresolved.size === 0) return;
+  const {results} = await db.prepare(`WITH requested(id) AS (SELECT value FROM json_each(?))
+    SELECT id FROM requested
+    WHERE EXISTS(SELECT 1 FROM events
+      WHERE workspace_id=? AND event_id=requested.id AND type='session_saved')
+      OR EXISTS(SELECT 1 FROM imported_events WHERE workspace_id=? AND event_id=requested.id)`)
+    .bind(JSON.stringify([...unresolved]),workspaceId,workspaceId).all();
+  if (results.length !== unresolved.size) throw new ApiError(409,'session_base_missing');
+}
+
+async function append(request, db, device, componentWrites, compactSessions) {
   const {body,bytes}=await json(request,true);
   if (!Array.isArray(body.events) || body.events.length < 1 || body.events.length > LIMIT) throw new ApiError(400,'invalid_batch');
   if (body.events.length>1 && bytes>DAG_UPLOAD_BATCH_BYTES) {
@@ -636,7 +672,9 @@ async function append(request, db, device, componentWrites) {
   const frames=[];
   for (const raw of body.events) {
     const framed=Array.isArray(raw?.payload);
-    if (raw?.type==='session_saved' && !framed) throw new ApiError(400,'session_frame_required');
+    if (raw?.type==='session_saved' && !framed && !compactSessionRecord(raw)) {
+      throw new ApiError(400,'session_frame_required');
+    }
     if (framed && raw.type!=='session_saved') throw new ApiError(400,'invalid_session_frame');
     if (framed) frames.push(raw.payload);
   }
@@ -652,6 +690,16 @@ async function append(request, db, device, componentWrites) {
     .bind(JSON.stringify(body.events.filter(raw=>raw?.type==='session_saved').map(raw=>raw.event_id)),device.workspace_id)
     .all()).results.map(row=>row.event_id):[]);
   const records=[], ids=[], imported=new Map();
+  const earlierSessions = new Set(), unresolvedBases = new Set();
+  function recordSession(event) {
+    if (event.type !== 'session_saved') return;
+    if (compactSessionRecord(event) && Object.hasOwn(event.payload,'session_base')) {
+      const base = event.payload.session_base;
+      if (!validId(base) || base === event.event_id) throw new ApiError(400,'invalid_compact_session');
+      if (!earlierSessions.has(base)) unresolvedBases.add(base);
+    }
+    earlierSessions.add(event.event_id);
+  }
   let expandedBytes=0;
   const canonicalPayload=batchCanonicalizer();
   const timestamp=now();
@@ -668,6 +716,8 @@ async function append(request, db, device, componentWrites) {
     }
     const event=checkedEvent(expanded);
     if (event.device_id !== device.device_id) throw new ApiError(403,'device_id_mismatch');
+    checkCompactSession(request,event,compactSessions,frame!==null);
+    recordSession(event);
     const payload = canonicalPayload(event.payload);
     // Existing revisions and recovery captures are immutable. A supported
     // 1,000-task capture is about 320 KiB with generated-length IDs, so retain
@@ -705,6 +755,8 @@ async function append(request, db, device, componentWrites) {
       for(const source of event.payload.events) {
         const original=checkedEvent(source);
         if(original.type==='history_imported') throw new ApiError(400,'nested_history_import');
+        checkCompactSession(request,original,compactSessions);
+        recordSession(original);
         const originalLimit=RECOVERY_EVENT_TYPES.has(original.type)?RECOVERY_PAYLOAD_BYTES:131072;
         const originalText=canonicalPayload(original.payload);
         if(encoder.encode(originalText).length>originalLimit) throw new ApiError(413,'event_too_large');
@@ -716,6 +768,7 @@ async function append(request, db, device, componentWrites) {
     }
     ids.push(event.event_id);
   }
+  await checkSessionBases(db,device.workspace_id,unresolvedBases);
   const components = dagPlan();
   if (componentWrites) {
     for (const record of records) {
@@ -772,7 +825,7 @@ async function append(request, db, device, componentWrites) {
   try {
     const result = await db.batch(statements);
     return reply({ event_ids: ids, inserted: result[nodeStatements.length].meta.changes || 0 },200,
-      {session_structural_deduplication:componentWrites});
+      {session_structural_deduplication:componentWrites,compact_session_records:compactSessions});
   } catch (error) {
     if (/event_id_conflict|device_seq_conflict|imported_event_conflict/.test(String(error.message))) throw new ApiError(409,'event_conflict');
     throw error;
@@ -850,6 +903,8 @@ async function read(request, url, env) {
   ]);
   const device = identity.results[0];
   if (!device) throw new ApiError(401,'unauthorized');
+  const compactSessions = compactSessionEnabled(env,device);
+  if (compactSessions) requireCompactSessionClient(request);
   const rows = history.results;
   const anchors = rows.filter(row=>row.anchor!==null).map(row=>JSON.parse(row.anchor));
   const reader = historicalPayloadReader(db,device.workspace_id,archiveBindings(env));
@@ -869,7 +924,8 @@ async function read(request, url, env) {
   }
   const size = history.meta?.size_after;
   const envelope = JSON.stringify({protocol:PROTOCOL,capabilities:{...CAPABILITIES,
-    session_structural_deduplication:componentsEnabled(env,device)},
+    session_structural_deduplication:componentsEnabled(env,device),
+    compact_session_records:compactSessions},
     cursor,head_cursor:device.head_cursor,has_more:rows.length>0&&rows[0].last_candidate>cursor,
     workspace:workspaceState(device),
     ...(Number.isSafeInteger(size) && size>=0 ? {storage_bytes:size} : {})});
@@ -924,6 +980,7 @@ async function compactSession(request, db, device) {
   const reader = historicalPayloadReader(db,device.workspace_id);
   await reader.prepare([before]);
   const original = await reader.decode(before);
+  if (compactSessionRecord({...before,payload:original.payload})) return reply({compacted:false,reason:'compact_session_record'});
   if (await sha(canonical(storedEvent(before,original.payload))) !== before.event_sha256) {
     throw new Error('stored_event_fingerprint_mismatch');
   }
@@ -975,6 +1032,7 @@ async function deduplicateSession(request,db,device,componentWrites) {
   const reader = historicalPayloadReader(db,device.workspace_id);
   await reader.prepare([before]);
   const original = await reader.decode(before);
+  if (compactSessionRecord({...before,payload:original.payload})) return reply({compacted:false,reason:'compact_session_record'});
   if (await sha(canonical(storedEvent(before,original.payload))) !== before.event_sha256) throw new Error('stored_event_fingerprint_mismatch');
   if (before.payload_codec === DAG_CODEC) return reply({compacted:false,reason:'already_deduplicated'});
   if ([ANCHOR_CODEC, ARCHIVE_CODEC, FRAME_CODEC].includes(before.payload_codec)) return reply({compacted:false,reason:'already_compacted'});
@@ -1068,7 +1126,10 @@ async function compactAnchoredSession(request, db, device, enabled) {
   await components.prepare([before, anchor]);
   const original = await verifiedSession(before, components);
   const base = await verifiedSession(anchor, components);
-  if (sessionIdentity(original.payload) !== sessionIdentity(base.payload)) throw new ApiError(409,'incompatible_session_anchor');
+  if (original.payload.session_encoding === 1 || base.payload.session_encoding === 1 ||
+      sessionIdentity(original.payload) !== sessionIdentity(base.payload)) {
+    throw new ApiError(409,'incompatible_session_anchor');
+  }
   if (original.canonicalText !== original.text) return reply({compacted:false,reason:'noncanonical_legacy'});
 
   const patchText = canonical({patch:createSessionDelta(base.payload, original.payload),
@@ -1422,6 +1483,7 @@ export default { async scheduled(controller,env) {
         {session_structural_deduplication:env.SESSION_COMPONENT_WRITES==='enabled',
           session_component_write_scope:env.SESSION_COMPONENT_WRITES==='enabled'?'all':env.SESSION_COMPONENT_WRITES?.startsWith('workspace:')?'workspace':'disabled',
           event_archive_writes:env.EVENT_ARCHIVE_WRITES==='enabled',
+          compact_session_records:env.COMPACT_SESSION_RECORDS==='enabled',
           fast_event_reads:true});
     }
     const version=request.headers.get('x-shici-protocol');
@@ -1430,7 +1492,8 @@ export default { async scheduled(controller,env) {
     if(path==='/v1/events'&&request.method==='GET') return await read(request,url,env);
     const device=await auth(request,env.DB);
     const componentWrites=componentsEnabled(env,device);
-    if(path==='/v1/events'&&request.method==='POST') return await append(request,env.DB,device,componentWrites);
+    const compactSessions=compactSessionEnabled(env,device);
+    if(path==='/v1/events'&&request.method==='POST') return await append(request,env.DB,device,componentWrites,compactSessions);
     if(path==='/v1/maintenance/compact-session'&&request.method==='POST') return await compactSession(request,env.DB,device);
     if(path==='/v1/maintenance/deduplicate-session'&&request.method==='POST') return await deduplicateSession(request,env.DB,device,componentWrites);
     if(path==='/v1/maintenance/anchor-session'&&request.method==='POST') {
@@ -1460,7 +1523,10 @@ export default { async scheduled(controller,env) {
       ]);
       return reply({revoked:true});
     }
-    if(path==='/v1/restore-points'&&request.method==='GET') return await points(request,url,env.DB,device,archiveBindings(env));
+    if(path==='/v1/restore-points'&&request.method==='GET') {
+      if (compactSessions) requireCompactSessionClient(request);
+      return await points(request,url,env.DB,device,archiveBindings(env));
+    }
     if(path==='/v1/restore-points/ref'&&request.method==='POST') return await points(request,url,env.DB,device,archiveBindings(env));
     if(path.startsWith('/v1/restore-points/')&&request.method==='DELETE') {
       const id=pathId(path.slice('/v1/restore-points/'.length),'invalid_restore_point');

@@ -86,7 +86,7 @@ function fixture(t) {
   }
   const api = async (path, {
     method = 'GET', body, token = tokens.phone, componentWrites='enabled',
-    anchorWrites, fastRead, archives, protocol=PROTOCOL, rawWire=false,
+    anchorWrites, fastRead, archives, compactSessions, sessionEncoding, protocol=PROTOCOL, rawWire=false,
   } = {}) => {
     if (path==='/v1/events' && method==='POST' && !rawWire && body?.events) {
       const parts=new Map(body.parts);
@@ -103,9 +103,10 @@ function fixture(t) {
     }
     const response = await worker.fetch(new Request('https://isolated.test' + path, {
       method, headers: { 'x-shici-protocol': String(protocol), 'content-type': 'application/json',
-        ...(token ? { authorization: 'Bearer ' + token } : {}) },
+        ...(token ? { authorization: 'Bearer ' + token } : {}),
+        ...(sessionEncoding ? { 'x-shici-session-encoding': sessionEncoding } : {}) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    }), { DB:d1, SESSION_COMPONENT_WRITES:componentWrites, SESSION_ANCHOR_WRITES:anchorWrites, SYNC_FAST_READ:fastRead, ...archives });
+    }), { DB:d1, SESSION_COMPONENT_WRITES:componentWrites, SESSION_ANCHOR_WRITES:anchorWrites, SYNC_FAST_READ:fastRead, COMPACT_SESSION_RECORDS:compactSessions, ...archives });
     const text = await response.text();
     return {status:response.status,body:JSON.parse(text),text};
   };
@@ -1114,6 +1115,98 @@ test('protocol 3 accepts only framed sessions and preserves immutable checkpoint
   await worker.scheduled({scheduledTime:time},{DB:d1,EVENT_ARCHIVE_WRITES:'enabled'});
   assert.equal(stored(next.event_id).payload_codec,'event-archive-v1');
   assert.deepEqual((await api('/v1/events?after=0')).body.events.map(originalFromWire),[oldClient,next,third,...more]);
+});
+
+test('compact session records stay plain JSON, replay exactly and fence older readers', async t => {
+  const {api,d1,stored,tokens}=fixture(t);
+  const legacy=event('legacy-session',1,{session:{id:'group',index:0,
+    questions:[{id:'first',prompt:'Original question'}],attempts:[]}});
+  const compact=event('compact-session',2,{session_encoding:1,session_base:'legacy-session',
+    session:{id:'group',stage:'feedback',index:0},session_unset:['draft']});
+  const scope={compactSessions:'workspace:space'};
+  const enabled={...scope,sessionEncoding:'1'};
+  const send=(records,extra={})=>api('/v1/events',
+    {method:'POST',body:{events:records},rawWire:true,...extra});
+  const capability=async (path,extra)=> (await api(path,extra)).body.capabilities.compact_session_records;
+  assert.equal(await capability('/health',{compactSessions:'enabled'}),true);
+  assert.equal(await capability('/health',scope),false);
+  assert.equal(await capability('/v1/events',enabled),true);
+  assert.equal(await capability('/v1/events',{...scope,token:tokens.other}),false);
+  assert.equal((await send([compact],{sessionEncoding:'1'})).body.error,'session_encoding_not_enabled');
+  assert.equal((await send([compact],scope)).body.error,'session_encoding_update_required');
+  assert.equal((await send([{...compact,payload:{...compact.payload,session:{id:[]}}}],enabled)).status,400);
+  assert.equal((await send([compact],{...enabled,rawWire:false})).body.error,'invalid_compact_session');
+  assert.equal(stored(compact.event_id),undefined);
+
+  assert.equal((await send([legacy],{...enabled,rawWire:false})).status,200);
+  const componentCount=()=>d1.db.prepare('SELECT count(*) AS n FROM session_payload_nodes').get().n;
+  const before=componentCount();
+  assert.equal((await send([compact],enabled)).body.inserted,1);
+  assert.equal(stored(compact.event_id).payload_codec,'json');
+  assert.equal(stored(compact.event_id).payload_json,canonical(compact.payload));
+  assert.equal(componentCount(),before);
+  for (const action of ['/v1/maintenance/compact-session','/v1/maintenance/deduplicate-session']) {
+    const reply=await api(action,{...enabled,method:'POST',body:{event_id:compact.event_id}});
+    assert.equal(reply.body.reason,'compact_session_record');
+  }
+  const replay={...compact,payload:Object.fromEntries(Object.entries(compact.payload).reverse())};
+  assert.equal((await send([replay],enabled)).body.inserted,0);
+  const changed={...compact,payload:{...compact.payload,session_unset:['index']}};
+  assert.equal((await send([changed],enabled)).status,409);
+  assert.equal((await send([{...compact,event_id:'parallel-id'}],enabled)).status,409);
+
+  const carrier=event('compact-backup-import',3,{format:1,events:[compact]},'phone','history_imported');
+  assert.equal((await send([carrier],scope)).status,426);
+  assert.equal(stored(carrier.event_id),undefined);
+  assert.equal((await send([carrier],enabled)).status,200);
+  assert.equal((await api('/v1/events',scope)).status,426);
+  assert.equal((await api('/v1/events?after=0&through=1',scope)).status,426);
+  assert.equal((await api('/v1/restore-points',scope)).status,426);
+  assert.equal((await api('/v1/restore-points',enabled)).status,200);
+  const page=await api('/v1/events',enabled);
+  assert.deepEqual(page.body.events.map(originalFromWire),[legacy,compact,carrier]);
+  assert.equal(page.body.cursor,stored(carrier.event_id).seq);
+});
+
+test('compact bases must already be from this workspace or precede the child in this upload', async t => {
+  const {api,d1,seed,stored}=fixture(t);
+  const session={id:'group',stage:'feedback',index:0};
+  const compact=(id,sequence,base)=>event(id,sequence,{session_encoding:1,session,
+    ...(base?{session_base:base}:{})});
+  const send=events=>api('/v1/events',{method:'POST',body:{events},rawWire:true,
+    compactSessions:'workspace:space',sessionEncoding:'1'});
+  const lookups=()=>d1.queries.filter(sql=>sql.includes('WITH requested(id)')).length;
+  const first=compact('first',1);
+  const child=compact('child',2,'first');
+
+  const rejected=await send([child,first]);
+  assert.equal(rejected.status,409);
+  assert.equal(rejected.body.error,'session_base_missing');
+  assert.equal(stored('child'),undefined);
+  assert.equal(stored('first'),undefined);
+  assert.equal(lookups(),1,'several missing dependencies share at most one query');
+
+  assert.equal((await send([first,child])).status,200);
+  assert.equal(lookups(),1,'a same-batch ancestor requires no database lookup');
+  assert.equal((await send([compact('third',3,'child'),compact('fourth',4,'first')])).status,200);
+  assert.equal(lookups(),2,'two unresolved bases share one query');
+
+  seed(event('foreign-session',1,{session},'other'));
+  assert.equal((await send([compact('not-foreign',5,'foreign-session')])).body.error,'session_base_missing');
+  assert.equal(stored('not-foreign'),undefined);
+
+  const importedBase=event('imported-base',1,{session},'windows');
+  const carrier=event('imported-checkpoint',5,{format:1,events:[importedBase]},'phone','history_imported');
+  const beforeImport=lookups();
+  assert.equal((await send([carrier,compact('after-carrier',6,'imported-base')])).status,200);
+  assert.equal(lookups(),beforeImport);
+  assert.equal((await send([compact('after-import',7,'imported-base')])).status,200);
+  assert.equal(lookups(),beforeImport+1);
+
+  const remaining=compact('orphan',8,'missing-parent');
+  const nesting=event('bad-carrier',8,{format:1,events:[remaining]},'phone','history_imported');
+  assert.equal((await send([nesting])).body.error,'session_base_missing');
+  assert.equal(stored('bad-carrier'),undefined);
 });
 
 test('restore listings reuse their event across archive moves and legacy retries', async t => {

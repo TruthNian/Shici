@@ -167,6 +167,7 @@ class AppController extends ChangeNotifier {
     );
     AppController? openedApp;
     try {
+      repo.loadCompactSessionCapability();
       final app = AppController._(repo, appVersion: release.appVersion);
       openedApp = app;
       app._startupInitializing = true;

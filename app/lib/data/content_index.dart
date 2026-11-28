@@ -4,6 +4,7 @@ import 'dart:isolate';
 import 'package:sqlite3/sqlite3.dart';
 
 import '../domain/models.dart';
+import 'content_version_store.dart';
 
 /// A disposable projection of immutable content. Learning and search need IDs,
 /// definitions and admission flags, not every example, source and question.
@@ -117,10 +118,13 @@ class ContentIndex {
     String metadata,
     List<WordEntry> words,
   ) {
+    ContentVersionStore.enableSqlReads(db);
     final source = db
         .select(
           '''
-      SELECT length(CAST(json AS BLOB)) AS bytes,imported_at
+      SELECT length(CAST(
+        CASE WHEN typeof(json)='text' THEN json ELSE shici_content_text(json) END
+        AS BLOB)) AS bytes,imported_at
       FROM content_versions WHERE version=?
     ''',
           [version],
@@ -211,10 +215,13 @@ class ContentIndex {
       onTiming?.call('indexed_word_decode', watch!.elapsedMicroseconds);
       return word;
     }
+    ContentVersionStore.enableSqlReads(db);
     final legacy = db.select(
       r'''
       SELECT word.value AS json FROM content_versions c,
-        json_each(c.json) word, json_each(word.value,'$.senses') sense
+        json_each(CASE WHEN typeof(c.json)='text' THEN c.json
+          ELSE shici_content_text(c.json) END) word,
+        json_each(word.value,'$.senses') sense
       WHERE c.version=? AND json_extract(sense.value,'$.id')=? LIMIT 1
     ''',
       [version, senseId],
@@ -268,9 +275,11 @@ class ContentIndex {
     };
     if (missing.isEmpty) return result;
     watch?.reset();
+    ContentVersionStore.enableSqlReads(db);
     final legacy = db.select(
       r'''SELECT word.value AS json FROM content_versions c,
-        json_each(c.json) word
+        json_each(CASE WHEN typeof(c.json)='text' THEN c.json
+          ELSE shici_content_text(c.json) END) word
         WHERE c.version=? AND EXISTS (
           SELECT 1 FROM json_each(word.value,'$.senses') sense
           WHERE json_extract(sense.value,'$.id') IN (SELECT value FROM json_each(?)))

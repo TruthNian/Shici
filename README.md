@@ -2,13 +2,13 @@
 
 拾词是面向 Windows 与 Android 的离线英语词汇学习应用。使用词库查词，按义项安排新学与复习，并通过答题记录了解掌握情况。学习数据保存在设备的 SQLite 数据库。跨设备同步可自行部署。
 
-[下载 1.0.71](https://github.com/TruthNian/Shici/releases/tag/v1.0.71)
+[下载 1.0.72](https://github.com/TruthNian/Shici/releases/tag/v1.0.72)
 
 Windows 请将 ZIP 完整解压，并在文件夹内运行 `shici.exe`。Android 安装 arm64 APK。本开源版使用独立的安装标识和本地数据目录。
 
 内置样例有 6 个词、36 道原创练习和美式合成语音，可离线试用。需要更多内容时可在设置中导入有权使用的拾词内容包。
 
-[生活英语入门词库](demo/STARTER.md)覆盖 72 个常用词和 86 个义项，配有中文用法、搭配、例句和听辨练习。
+生活英语入门词库覆盖 72 个常用词和 86 个义项，配有中文用法、搭配、例句和听辨练习。下载 ZIP 后，在拾词的「设置 → 内容与数据」中直接导入。[下载入门词库](https://github.com/TruthNian/Shici/releases/download/v1.0.72/shici-open-starter-v1.zip) · [制作说明](demo/STARTER.md)
 
 ## 从源码构建
 

@@ -73,7 +73,8 @@ class SessionFrameUploads {
     for (final event in batch) {
       final payload = event['payload'];
       final original = payload is Map ? payload['session'] : null;
-      if (event['type'] != 'session_saved') {
+      if (event['type'] != 'session_saved' ||
+          payload is Map && payload['session_encoding'] == 1) {
         events.add(event);
         continue;
       }

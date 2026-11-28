@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:sqlite3/sqlite3.dart';
 
 import '../domain/models.dart';
+import 'session_event_store.dart';
 
 /// Disposable learning evidence, never a replacement for immutable originals.
 /// Quiz presentation text and restore wrappers do not participate in progress;
@@ -127,11 +128,9 @@ class LearningEventIndex {
     FROM events ORDER BY occurred_at,event_id
   ''');
 
-  static LearningEvent sourceEvent(Row row) {
+  static LearningEvent sourceEvent(Database db, Row row) {
     final source = row['json'];
-    if (source is String) {
-      return LearningEvent.fromJson(jsonMap(jsonDecode(source)));
-    }
+    if (source is String) return SessionEventStore.read(db, source);
     return LearningEvent(
       eventId: row['event_id'] as String,
       deviceId: row['device_id'] as String,

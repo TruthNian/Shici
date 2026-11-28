@@ -18,10 +18,13 @@ import '../platform/backup_archive.dart';
 import '../platform/content_package.dart';
 import '../platform/local_restore_snapshot.dart';
 import 'content_index.dart';
+import 'content_version_store.dart';
 import 'learning_event_index.dart';
 import 'learning_projection_index.dart';
 import 'legacy_feedback_index.dart';
+import 'session_event_store.dart';
 import 'session_index.dart';
+import 'session_record_codec.dart';
 import 'runtime_revision.dart';
 
 /// Carries a private retry plan, never a learner-visible candidate list.
@@ -279,6 +282,29 @@ class _ContentReviewProfile {
 }
 
 class AppRepository {
+  // Roll out the new wire representation with the matching Worker and devices.
+  // A record's representation is immutable once it enters the outbox.
+  static const _writeCompactSessions = bool.fromEnvironment(
+    'SHICI_COMPACT_SESSION_RECORDS',
+  );
+  bool _compactSessionWrites = _writeCompactSessions;
+
+  /// Normal launches wait for the bound Worker to advertise its decoder.
+  /// Subsequent offline starts can continue using the acknowledged format.
+  void loadCompactSessionCapability() {
+    _compactSessionWrites =
+        _writeCompactSessions && _meta('compact_session_records') == 'true';
+  }
+
+  bool get needsCompactSessionCapability =>
+      _writeCompactSessions && !_compactSessionWrites;
+
+  Future<void> confirmCompactSessionCapability() async {
+    if (!needsCompactSessionCapability) return;
+    _setMeta('compact_session_records', 'true');
+    _compactSessionWrites = true;
+  }
+
   final Database db;
   final String dataDir, contentDir;
   final DateTime Function() clock;
@@ -859,6 +885,7 @@ class AppRepository {
       return value;
     } catch (_) {
       if (!db.autocommit) db.execute('ROLLBACK');
+      SessionEventStore.clear(db);
       _preparedLearningViewStamp = null;
       _projectionMedia = null;
       _newProjectionMedia.clear();
@@ -1518,7 +1545,7 @@ class AppRepository {
     }
     onPlanPhase?.call('validate_retirements');
     final retained = db.select(
-      'SELECT json FROM content_versions WHERE version=?',
+      'SELECT 1 FROM content_versions WHERE version=?',
       [contentVersion],
     );
     if (retained.isNotEmpty) {
@@ -1938,8 +1965,9 @@ class AppRepository {
     _setMeta('content_model_schema:$version', '3');
     ContentIndex.invalidate(db, version);
     if (plan['same_current'] == true) return;
-    _setMeta(
-      'content_retirements:$version',
+    LocalRestoreSnapshot.writeRetirementDeclaration(
+      db,
+      version,
       plan['retirements_json'] as String,
     );
     _setMeta('content_version', version);
@@ -2208,10 +2236,7 @@ class AppRepository {
           [previous],
         );
         if (source.isNotEmpty) {
-          frozen._words = _decodeContent(
-            source.single['json'] as String,
-            oldMetadata,
-          );
+          frozen._words = _decodeContent(source.single['json'], oldMetadata);
         }
       }
       mark('read_index');
@@ -2418,7 +2443,13 @@ class AppRepository {
       point['id'],
       point['created_at'],
       jsonEncode(point),
-      jsonEncode(metadata),
+      jsonEncode(
+        LocalRestoreSnapshot.compactRetirements(
+          db,
+          metadata,
+          attachedSource: source == 'restore_source.events',
+        ),
+      ),
     ]);
   }
 
@@ -2429,9 +2460,9 @@ class AppRepository {
     return _decorateContent(words, overlay);
   }
 
-  static List<WordEntry> _decodeContent(String content, String metadata) =>
+  static List<WordEntry> _decodeContent(Object? content, String metadata) =>
       _decorateContent(
-        (jsonDecode(content) as List)
+        (jsonDecode(ContentVersionStore.text(content)) as List)
             .map((entry) => WordEntry.fromJson(jsonMap(entry)))
             .toList(),
         jsonMap(jsonDecode(metadata)),
@@ -2453,7 +2484,7 @@ class AppRepository {
           indexDb,
           version,
           metadata,
-          _decodeContent(rows.first['json'] as String, metadata),
+          _decodeContent(rows.first['json'], metadata),
         );
       }
     } finally {
@@ -2571,7 +2602,7 @@ class AppRepository {
     if (rows.isEmpty) return {};
     final existing = _contentWithMetadata(
       version,
-      (jsonDecode(rows.first['json'] as String) as List)
+      (jsonDecode(ContentVersionStore.text(rows.first['json'])) as List)
           .map((json) => WordEntry.fromJson(jsonMap(json)))
           .toList(),
     );
@@ -2665,10 +2696,9 @@ class AppRepository {
     List<WordEntry> words, {
     bool incomingLegacy = false,
   }) {
-    final rows = db.select(
-      'SELECT json FROM content_versions WHERE version=?',
-      [version],
-    );
+    final rows = db.select('SELECT 1 FROM content_versions WHERE version=?', [
+      version,
+    ]);
     if (rows.isEmpty) {
       db.execute('INSERT INTO content_versions VALUES(?,?,?)', [
         version,
@@ -3212,10 +3242,7 @@ class AppRepository {
 
   List<LearningEvent> allEvents() => db
       .select('SELECT json FROM events ORDER BY occurred_at,event_id')
-      .map(
-        (row) =>
-            LearningEvent.fromJson(jsonMap(jsonDecode(row['json'] as String))),
-      )
+      .map((row) => SessionEventStore.read(db, row['json'] as String))
       .toList();
   List<LearningEvent> _orderedEvents() {
     final cached = _orderedEventCache;
@@ -3235,9 +3262,7 @@ class AppRepository {
         .map(
           (row) =>
               parsedSessions[row['event_id']] ??
-              LearningEvent.fromJson(
-                jsonMap(jsonDecode(row['json'] as String)),
-              ),
+              SessionEventStore.read(db, row['json'] as String),
         )
         .toList();
   }
@@ -3637,7 +3662,7 @@ class AppRepository {
               [version],
             );
             if (source.isEmpty) throw StateError('学习内容尚未准备完成');
-            words = _decodeContent(source.single['json'] as String, metadata);
+            words = _decodeContent(source.single['json'], metadata);
           }
           frozen._words = words;
         }
@@ -4462,7 +4487,13 @@ class AppRepository {
                 ].contains(type) ||
                 type == 'session_saved' &&
                     _sessionPreservesPastEvidence(event));
-    _insertEvent(event, preservePastEvidence: preservesPastEvidence);
+    _insertEvent(
+      event,
+      storedEvent: _compactSessionWrites && type == 'session_saved'
+          ? SessionEventStore.encodeNext(db, event)
+          : null,
+      preservePastEvidence: preservesPastEvidence,
+    );
     db.execute('INSERT INTO outbox(event_id) VALUES(?)', [event.eventId]);
     if (type == 'settings_changed') _applySharedSettingEvent(event);
     if (type == 'session_saved') _applySessionEvent(event);
@@ -4516,19 +4547,24 @@ class AppRepository {
     );
   }
 
-  bool _insertEvent(LearningEvent event, {bool preservePastEvidence = false}) {
+  bool _insertEvent(
+    LearningEvent event, {
+    LearningEvent? storedEvent,
+    bool preservePastEvidence = false,
+  }) {
+    final bytes = (storedEvent ?? event).encode();
     final old = db.select('SELECT json FROM events WHERE event_id=?', [
       event.eventId,
     ]);
     if (old.isNotEmpty) {
       // The server commonly echoes our exact immutable bytes. Only differing
       // encodings need the recursive canonical comparison/conflict guard.
-      if (old.first['json'] == event.encode()) {
+      if (old.first['json'] == bytes) {
         if (event.deviceId == deviceId) _raiseDeviceSequence(event.deviceSeq);
         return false;
       }
-      final decoded = jsonMap(jsonDecode(old.first['json'] as String));
-      if (_canonical(decoded) != _canonical(event.toJson())) {
+      final original = SessionEventStore.read(db, old.first['json'] as String);
+      if (_canonical(original.toJson()) != _canonical(event.toJson())) {
         throw StateError('事件编号内容冲突 ${event.eventId}');
       }
       if (event.deviceId == deviceId) _raiseDeviceSequence(event.deviceSeq);
@@ -4552,7 +4588,7 @@ class AppRepository {
       event.type,
       event.utc.toIso8601String(),
       event.learningDay,
-      event.encode(),
+      bytes,
     ]);
     SessionIndex.record(db, event, contentDir: contentDir);
     if (event.type == 'answer' && event.payload['session_id'] is String) {
@@ -4642,7 +4678,12 @@ class AppRepository {
         'SELECT events.json FROM outbox JOIN events USING(event_id) ORDER BY events.device_seq LIMIT ?',
         [limit],
       )
-      .map((row) => jsonMap(jsonDecode(row['json'] as String)))
+      .map(
+        (row) => SessionEventStore.wire(
+          db,
+          jsonMap(jsonDecode(row['json'] as String)),
+        ),
+      )
       .toList();
   void acknowledgeEvents(List<String> ids) => _transaction(() {
     for (final id in ids) {
@@ -4721,14 +4762,36 @@ class AppRepository {
         previousEvent = prefix?.lastSource;
         final downloaded = <LearningEvent>[];
         for (final json in events) {
-          final event = LearningEvent.fromJson(json);
+          final stored = LearningEvent.fromJson(json);
+          if (SessionRecordCodec.isEncoded(stored)) {
+            final known = db.select(
+              'SELECT json FROM events WHERE event_id=?',
+              [stored.eventId],
+            );
+            if (known.isNotEmpty &&
+                _canonical(jsonDecode(known.single['json'] as String)) ==
+                    _canonical(stored.toJson())) {
+              // The unchanged transport representation proves the same event.
+              // In particular, a self-echo need not replay its parent chain.
+              if (stored.deviceId == deviceId) {
+                _raiseDeviceSequence(stored.deviceSeq);
+              }
+              _setMeta('cloud_known:${stored.eventId}', 'true');
+              continue;
+            }
+          }
+          final event = SessionEventStore.expand(db, stored);
           final canAppend =
               canExtend && _canAppendSyncedLearningEvent(event, prefix!);
           // A successful upload is normally echoed by the following download.
           // Validate every immutable ID, but replay derived tasks/settings/session
           // winners only for newly inserted events. The original transaction has
           // already applied an existing event, including its listening locks.
-          if (_insertEvent(event, preservePastEvidence: canAppend)) {
+          if (_insertEvent(
+            event,
+            storedEvent: stored,
+            preservePastEvidence: canAppend,
+          )) {
             inserted(event);
             downloaded.add(event);
             if (event.type != 'restore_point') {
@@ -4755,11 +4818,14 @@ class AppRepository {
               throw const FormatException('历史导入事件格式不支持，请更新应用');
             }
             for (final original in event.payload['events'] as List) {
-              final imported = LearningEvent.fromJson(jsonMap(original));
+              final packed = LearningEvent.fromJson(jsonMap(original));
+              final imported = SessionEventStore.expand(db, packed);
               if (imported.type == 'history_imported') {
                 throw const FormatException('历史导入载体不能嵌套');
               }
-              if (_insertEvent(imported)) inserted(imported);
+              if (_insertEvent(imported, storedEvent: packed)) {
+                inserted(imported);
+              }
               _setMeta('cloud_known:${imported.eventId}', 'true');
             }
           }
@@ -6254,11 +6320,7 @@ class AppRepository {
           "SELECT json FROM events WHERE generation_id=? AND type='session_saved' ORDER BY occurred_at,event_id",
           [generation],
         )
-        .map(
-          (row) => LearningEvent.fromJson(
-            jsonMap(jsonDecode(row['json'] as String)),
-          ),
-        )
+        .map((row) => SessionEventStore.read(db, row['json'] as String))
         .toList();
   }
 
@@ -7520,13 +7582,8 @@ class AppRepository {
       // for matching semantic inputs or explicit glossary text. A rewritten
       // auxiliary question alone does not prove the meaning changed.
       final previous = legacyQuestions.putIfAbsent(eventId, () {
-        final rows = db.select(
-          r'''SELECT json_extract(json,
-          '$.payload.session.questions') AS questions FROM events WHERE event_id=?''',
-          [eventId],
-        );
-        if (rows.isEmpty || rows.single['questions'] is! String) return [];
-        final questions = jsonDecode(rows.single['questions'] as String);
+        final event = SessionEventStore.find(db, eventId);
+        final questions = jsonMap(event?.payload['session'])['questions'];
         if (questions is! List) return [];
         return questions
             .map((item) => SessionQuestion.fromJson(jsonMap(item)))
@@ -9518,7 +9575,7 @@ class AppRepository {
           )
           .map((event) => event.eventId)
           .toList(),
-      'events': capturedEvents.map((e) => e.toJson()).toList(),
+      'events': capturedEvents.map(_wireHistoryEvent).toList(),
       ..._generationSettingsSnapshot(),
       'local_settings': localSettings,
       'content_version': contentVersion,
@@ -9550,6 +9607,34 @@ class AppRepository {
     };
   }
 
+  List<LearningEvent> _packedSnapshotEvents(Map<String, dynamic> snapshot) =>
+      (snapshot['events'] as List? ?? [])
+          .map((json) => LearningEvent.fromJson(jsonMap(json)))
+          .toList();
+
+  Iterable<LearningEvent> _expandSnapshotEvents(List<LearningEvent> records) {
+    final history = {for (final event in records) event.eventId: event};
+    final resolved = <String, LearningEvent>{};
+    return records.map(
+      (event) => SessionEventStore.expand(
+        db,
+        event,
+        history: history,
+        resolvedHistory: resolved,
+      ),
+    );
+  }
+
+  Map<String, dynamic> _wireHistoryEvent(LearningEvent event) {
+    if (event.type != 'session_saved') return event.toJson();
+    final rows = db.select('SELECT json FROM events WHERE event_id=?', [
+      event.eventId,
+    ]);
+    return rows.isEmpty
+        ? event.toJson()
+        : jsonMap(jsonDecode(rows.single['json'] as String));
+  }
+
   List<Map<String, dynamic>> _snapshotSessions(Map<String, dynamic> snapshot) {
     final sessions = <String, Map<String, dynamic>>{};
     void add(Map<String, dynamic> json) {
@@ -9564,9 +9649,7 @@ class AppRepository {
     }
     add(jsonMap(snapshot['session']));
     final rawEvents = snapshot['events'] is List
-        ? (snapshot['events'] as List)
-              .map((json) => LearningEvent.fromJson(jsonMap(json)))
-              .toList()
+        ? _expandSnapshotEvents(_packedSnapshotEvents(snapshot)).toList()
         : allEvents();
     final answers = <String, LearningEvent?>{
       for (final event in rawEvents)
@@ -9629,8 +9712,7 @@ class AppRepository {
   }
 
   Map<String, dynamic> _cloudSessionCapture(Map<String, dynamic> snapshot) {
-    final rawEvents = (snapshot['events'] as List? ?? [])
-        .map((json) => LearningEvent.fromJson(jsonMap(json)))
+    final rawEvents = _expandSnapshotEvents(_packedSnapshotEvents(snapshot))
         .toList();
     final ids = <String>[];
     final inline = <Map<String, dynamic>>[];
@@ -9874,16 +9956,25 @@ class AppRepository {
           [version],
         );
         if (rows.isEmpty) throw StateError('缺少内容版本 $version，请先补齐对应内容包或完整备份');
-        versions[version] = (jsonDecode(rows.first['json'] as String) as List)
-            .map((entry) => WordEntry.fromJson(jsonMap(entry)))
-            .toList();
+        versions[version] = (jsonDecode(
+          ContentVersionStore.text(rows.first['json']),
+        ) as List).map((entry) => WordEntry.fromJson(jsonMap(entry))).toList();
       }
       decodedContent?[version] = versions[version]!;
       _validateWords(versions[version]!);
     }
     final events = <String, LearningEvent>{};
-    for (final json in snapshot['events'] as List? ?? []) {
-      final event = LearningEvent.fromJson(jsonMap(json));
+    final packedEvents = _packedSnapshotEvents(snapshot);
+    final rawIdentities = <String, LearningEvent>{};
+    for (final event in packedEvents) {
+      final prior = rawIdentities[event.eventId];
+      if (prior != null &&
+          _canonical(prior.toJson()) != _canonical(event.toJson())) {
+        throw StateError('备份中事件编号内容冲突 ${event.eventId}');
+      }
+      rawIdentities[event.eventId] = event;
+    }
+    for (final event in _expandSnapshotEvents(packedEvents)) {
       if (event.eventId.isEmpty || event.eventId == 'null') {
         throw const FormatException('备份事件编号无效');
       }
@@ -9897,7 +9988,12 @@ class AppRepository {
         event.eventId,
       ]);
       if (existing.isNotEmpty &&
-          _canonical(jsonDecode(existing.first['json'] as String)) !=
+          _canonical(
+                SessionEventStore.read(
+                  db,
+                  existing.first['json'] as String,
+                ).toJson(),
+              ) !=
               _canonical(event.toJson())) {
         throw StateError('事件编号内容冲突 ${event.eventId}');
       }
@@ -10086,7 +10182,11 @@ class AppRepository {
     );
     return rows.isEmpty
         ? null
-        : sha256.convert(utf8.encode(rows.single['json'] as String)).toString();
+        : sha256
+              .convert(
+                utf8.encode(ContentVersionStore.text(rows.single['json'])),
+              )
+              .toString();
   }
 
   List<RestorePoint> pendingRestorePoints(
@@ -10109,14 +10209,16 @@ class AppRepository {
     RestorePoint point, {
     String? missingSource,
   }) => _transaction(() {
-    final source = db
-        .select(
-          r"""SELECT event_id FROM events
+    final source =
+        db
+                .select(
+                  r"""SELECT event_id FROM events
           WHERE type='restore_point' AND json_extract(json,'$.payload.point.id')=?
           ORDER BY rowid DESC LIMIT 1""",
-          [point.id],
-        )
-        .firstOrNull?['event_id'] as String?;
+                  [point.id],
+                )
+                .firstOrNull?['event_id']
+            as String?;
     if (source != null && source != missingSource) return source;
     return _append('restore_point', {'point': point.toJson()}).eventId;
   });
@@ -10336,10 +10438,7 @@ class AppRepository {
           [version],
         );
         if (source.isEmpty) return null;
-        frozen._words = _decodeContent(
-          source.single['json'] as String,
-          metadata,
-        );
+        frozen._words = _decodeContent(source.single['json'], metadata);
       }
       final headers = frozen._restoreEventHeaders();
       final snapshot = frozen._restorePreparationSnapshot(headers);
@@ -10582,6 +10681,9 @@ class AppRepository {
       final eventIds = stringList(value['session_event_ids']);
       final events = <String, Map<String, dynamic>>{};
       void readSessionEvents() {
+        final (filter, boundary) = localCapture == null
+            ? ('', null)
+            : LocalRestoreSnapshot.eventFilter(localCapture);
         final selected = localCapture == null
             ? db.select(
                 r'''SELECT event.value AS json FROM restore_points point,
@@ -10597,15 +10699,11 @@ class AppRepository {
                 ],
               )
             : db.select(
-                r'''SELECT json FROM events WHERE rowid<=? AND (
-                  event_id IN (SELECT value FROM json_each(?))
+                '''SELECT json FROM events WHERE $filter AND ('''
+                r'''event_id IN (SELECT value FROM json_each(?))
                   OR (type='session_saved' AND json_extract(json,'$.payload.session.id')
                     IN (SELECT value FROM json_each(?))))''',
-                [
-                  localCapture['max_rowid'],
-                  jsonEncode(eventIds),
-                  jsonEncode(ids.toList()),
-                ],
+                [boundary, jsonEncode(eventIds), jsonEncode(ids.toList())],
               );
         for (final row in selected) {
           final event = jsonMap(jsonDecode(row['json'] as String));
@@ -11023,10 +11121,7 @@ class AppRepository {
           [previous],
         );
         if (rows.isNotEmpty) {
-          frozen._words = _decodeContent(
-            rows.single['json'] as String,
-            oldMetadata,
-          );
+          frozen._words = _decodeContent(rows.single['json'], oldMetadata);
         }
       }
       final root = capture['directory'] as String;
@@ -11089,6 +11184,7 @@ class AppRepository {
       final pointRecords = jsonDecode(
         await File('$root/restore-points.json').readAsString(),
       ) as List;
+      final retainedPoints = <Map<String, dynamic>>[];
       for (final record in pointRecords) {
         final json = jsonMap(record);
         if (json['snapshot'] == null) continue;
@@ -11103,15 +11199,10 @@ class AppRepository {
           incomingSequence,
           frozen._snapshotDeviceSequence(pointSnapshot),
         );
-        staged.execute(
-          'INSERT OR REPLACE INTO restore_points VALUES(?,?,?,?)',
-          [
-            point.id,
-            point.createdAt.toIso8601String(),
-            jsonEncode(point.toJson()),
-            jsonEncode(pointSnapshot),
-          ],
-        );
+        retainedPoints.add({
+          'point': point.toJson(),
+          'snapshot': pointSnapshot,
+        });
         while (decoded.length > 2) {
           decoded.remove(decoded.keys.first);
         }
@@ -11126,13 +11217,14 @@ class AppRepository {
       );
       if (row.isEmpty) throw const FormatException('缺少恢复需要的内容版本');
       final restored = _decodeContent(
-        row.single['json'] as String,
+        row.single['json'],
         jsonEncode(jsonMap(jsonMap(snapshot['content_metadata'])[version])),
       );
       frozen._restoreSnapshot(
         snapshot,
         contentVersion: version,
         restoredWords: restored,
+        retainedPoints: retainedPoints,
       );
       final metadata = frozen._meta('content_metadata:$version') ?? '{}';
       ContentIndex.store(staged, version, metadata, frozen._words);
@@ -11400,7 +11492,7 @@ class AppRepository {
       if (rows.isEmpty) {
         throw StateError('缺少内容版本 $needed，请先补齐对应内容包或完整备份，再恢复此点');
       }
-      retained[needed] = rows.first['json'] as String;
+      retained[needed] = ContentVersionStore.text(rows.first['json']);
     }
     final contentJson = retained[version]!;
     if (manifest['content_sha256'] != null &&
@@ -11423,7 +11515,7 @@ class AppRepository {
               legacyKey: 'included_event_ids',
             ).map((e) => e.eventId).toList()
           : stringList(manifest['included_event_ids']),
-      'events': downloaded.map((e) => e.toJson()).toList(),
+      'events': downloaded.map(_wireHistoryEvent).toList(),
       'shared_settings': jsonMap(manifest['shared_settings']),
       'local_settings': localSettings,
       'content_version': version,
@@ -11476,9 +11568,9 @@ class AppRepository {
     _restoreSnapshot(
       snapshot,
       contentVersion: version,
-      restoredWords: (jsonDecode(content.first['json'] as String) as List)
-          .map((e) => WordEntry.fromJson(jsonMap(e)))
-          .toList(),
+      restoredWords: (jsonDecode(
+        ContentVersionStore.text(content.first['json']),
+      ) as List).map((e) => WordEntry.fromJson(jsonMap(e))).toList(),
       pointId: pointId,
     );
   }
@@ -11503,21 +11595,10 @@ class AppRepository {
         for (final entry in retainedContent.entries) {
           _storeContentVersion(entry.key, entry.value, incomingLegacy: true);
         }
-        for (final record in retainedPoints) {
-          final point = RestorePoint.fromJson(jsonMap(record['point']));
-          final pointSnapshot = jsonMap(record['snapshot']);
-          db.execute('INSERT OR REPLACE INTO restore_points VALUES(?,?,?,?)', [
-            point.id,
-            point.createdAt.toIso8601String(),
-            jsonEncode(point.toJson()),
-            jsonEncode(pointSnapshot),
-          ]);
-        }
-        final events = (snapshot['events'] as List? ?? [])
-            .map((e) => LearningEvent.fromJson(jsonMap(e)))
-            .toList();
-        for (final event in events) {
-          _insertEvent(event);
+        final records = _packedSnapshotEvents(snapshot);
+        final events = _expandSnapshotEvents(records).toList();
+        for (var i = 0; i < events.length; i++) {
+          _insertEvent(events[i], storedEvent: records[i]);
         }
         final prior = generationId;
         final baseRevision = workspaceRevision;
@@ -11542,6 +11623,19 @@ class AppRepository {
             throw StateError('旧内容版本的退休声明不一致，当前恢复点保持');
           }
           _setMeta(key, jsonEncode(entry.value));
+        }
+        for (final record in retainedPoints) {
+          final point = RestorePoint.fromJson(jsonMap(record['point']));
+          final pointSnapshot = LocalRestoreSnapshot.compactRetirements(
+            db,
+            LocalRestoreSnapshot.compactInline(db, jsonMap(record['snapshot'])),
+          );
+          db.execute('INSERT OR REPLACE INTO restore_points VALUES(?,?,?,?)', [
+            point.id,
+            point.createdAt.toIso8601String(),
+            jsonEncode(point.toJson()),
+            jsonEncode(pointSnapshot),
+          ]);
         }
         _applyGenerationSettingsSnapshot(snapshot);
         _setMeta('included_event_ids', jsonEncode(included.toList()));
@@ -11988,13 +12082,16 @@ class AppRepository {
       ...restore.payload,
       'content_version': version,
       'included_event_ids': included,
-      'events': allEvents().map((event) => event.toJson()).toList(),
+      'events': db
+          .select('SELECT json FROM events ORDER BY occurred_at,event_id')
+          .map((row) => jsonMap(jsonDecode(row['json'] as String)))
+          .toList(),
     });
     createRestorePoint(reason: 'before_remote_restore');
     final beforeWords = _words;
     _words = _contentWithMetadata(
       version,
-      (jsonDecode(content.first['json'] as String) as List)
+      (jsonDecode(ContentVersionStore.text(content.first['json'])) as List)
           .map((json) => WordEntry.fromJson(jsonMap(json)))
           .toList(),
     );
@@ -12086,11 +12183,36 @@ class AppRepository {
       'learning_day_config_version':
           sharedSettings['learning_day_config_version'],
     };
-    for (final event in events.where(
-      (event) => event.type != 'history_imported',
-    )) {
-      if (_meta('cloud_known:${event.eventId}') == 'true') continue;
-      final json = event.toJson();
+    final originals = <String, Map<String, dynamic>>{
+      for (final event in events)
+        if (event.type != 'history_imported' &&
+            _meta('cloud_known:${event.eventId}') != 'true')
+          event.eventId: SessionEventStore.wire(db, _wireHistoryEvent(event)),
+    };
+    final remaining = {...originals};
+    final visiting = <String>{};
+    final order = <String>[];
+    // Source timestamps can run backwards. Sequence the ancestor ahead of
+    // its patch so a fresh device can adopt one upload page at a time.
+    void visit(String id) {
+      final original = remaining[id];
+      if (original == null) return;
+      if (!visiting.add(id)) {
+        throw const FormatException('学习小组事件引用存在循环');
+      }
+      final base = jsonMap(original['payload'])['session_base'];
+      if (base is String) visit(base);
+      visiting.remove(id);
+      remaining.remove(id);
+      order.add(id);
+    }
+
+    for (final id in originals.keys) {
+      visit(id);
+    }
+    for (final id in order) {
+      final json = originals[id]!;
+      final event = LearningEvent.fromJson(json);
       final singlePayload = payload([json]);
       final singleBytes = utf8.encode(jsonEncode(singlePayload)).length;
       if (singleBytes > limit) {

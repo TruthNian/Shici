@@ -2,6 +2,9 @@
   "name": "shici-sync",
   "main": "worker.js",
   "compatibility_date": "2026-10-11",
+  "vars": {
+    "COMPACT_SESSION_RECORDS": "enabled"
+  },
   "d1_databases": [
     {
       "binding": "DB",

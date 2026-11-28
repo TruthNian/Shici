@@ -1,7 +1,7 @@
 name: shici
 description: 拾词，离线词汇学习与三维检验。
 publish_to: none
-version: 1.0.71+78
+version: 1.0.72+79
 environment:
   sdk: ^3.13.5
 dependencies:

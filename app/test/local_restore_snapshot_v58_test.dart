@@ -111,7 +111,8 @@ void main() {
     final point = await repo.createRestorePointAsync();
     final raw = _rawSnapshot(repo, point.id);
     expect(raw.containsKey('events'), false);
-    expect(jsonMap(raw[LocalRestoreSnapshot.captureKey])['schema'], 1);
+    expect(jsonMap(raw[LocalRestoreSnapshot.captureKey])['schema'], 2);
+    expect(raw.containsKey('content_retirements'), false);
     expect(utf8.encode(jsonEncode(raw)).length, lessThan(32 * 1024));
     expect(
       utf8.encode(jsonEncode(raw)).length -
@@ -213,10 +214,10 @@ void main() {
         ]).single['json'],
         originalAnswer,
       );
-      final restoredPoint = LocalRestoreSnapshot.expand(
-        target.db,
-        _rawSnapshot(target, point.id),
-      );
+      final stored = _rawSnapshot(target, point.id);
+      expect(stored.containsKey('events'), false);
+      expect(jsonMap(stored[LocalRestoreSnapshot.captureKey])['schema'], 2);
+      final restoredPoint = LocalRestoreSnapshot.expand(target.db, stored);
       expect(
         _digest(restoredPoint['events']),
         _digest(before.map(jsonDecode).toList()),
@@ -244,6 +245,47 @@ void main() {
     repo.restorePoint(point.id, confirmed: true);
     expect(repo.answerById(answer.eventId)!.encode(), original);
   });
+
+  test(
+    'a point preserves the earlier retirement declaration of a reused edition',
+    () async {
+      final words = List.generate(6, makeWord);
+      await repo.loadContent(
+        words,
+        contentVersion: 'retirement-edition',
+        retiredSenseIds: {'old-retired-sense'},
+      );
+      final point = repo.createRestorePoint();
+      final raw = _rawSnapshot(repo, point.id);
+      expect(raw.containsKey('content_retirements'), false);
+
+      await repo.loadContent(words, contentVersion: 'other-edition');
+      await repo.loadContent(
+        words,
+        contentVersion: 'retirement-edition',
+        retiredSenseIds: {'new-retired-sense'},
+      );
+      final materialized = LocalRestoreSnapshot.expand(repo.db, raw);
+      expect(
+        jsonMap(
+          jsonMap(materialized['content_retirements'])['retirement-edition'],
+        )['retired_sense_ids'],
+        ['old-retired-sense'],
+      );
+      final output = StringBuffer();
+      LocalRestoreSnapshot.writeExpanded(
+        repo.db,
+        raw,
+        write: output.write,
+        writeEvent: (rowid) => output.write(
+          repo.db.select('SELECT json FROM events WHERE rowid=?', [
+            rowid,
+          ]).single['json'],
+        ),
+      );
+      expect(jsonDecode(output.toString()), materialized);
+    },
+  );
 
   test('local references reject count, boundary and identity tampering', () {
     repo.mergeRemoteEvents([_note(repo, 'identity-original', 3).toJson()], 1);
