@@ -8,6 +8,8 @@ Windows 请将 ZIP 完整解压，并在文件夹内运行 `shici.exe`。Android
 
 内置样例有 6 个词、36 道原创练习和美式合成语音，可离线试用。需要更多内容时可在设置中导入有权使用的拾词内容包。
 
+[生活英语入门词库](demo/STARTER.md)覆盖 72 个常用词和 86 个义项，配有中文用法、搭配、例句和听辨练习。
+
 ## 从源码构建
 
 使用与 [pubspec.yaml](app/pubspec.yaml) 一致的 Flutter/Dart 工具链。Windows 还需要 Visual Studio 的 C++ 桌面开发组件。Android 需要 SDK 和 JDK。源码内含构建所需的示例包。
